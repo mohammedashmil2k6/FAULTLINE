@@ -14,7 +14,7 @@ FAULTLINE is being built incrementally with each milestone verified by tests and
 
 - [x] **Phase 0 — Architecture & Foundation:** Core Pydantic v2 domain models, epistemic provenance (`observed_fact` / `inference` / `model_hypothesis` / `confirmed_finding`), typed allowlisted `ToolRegistry`, `WorkspacePathGuard`, structured secret-redacting logging, and CLI skeleton.
 - [x] **Phase 1 — Repository Intelligence Engine:** `.gitignore`-aware safe scanner, Python AST symbol/signature/call extractor, `NetworkX` import & call graphs, `pytest` target discovery, deterministic relevance ranking, and `faultline analyze`.
-- [ ] **Phase 2 — Controlled Experiment Execution & Sandbox:** Disposable workspace copies, Docker isolation (`--network=none`, resource limits), explicit opt-in host fallback, and `ExperimentRecord` runner.
+- [x] **Phase 2 — Controlled Experiment Execution & Sandbox:** Disposable workspace copies, Docker isolation (`--network=none`, resource limits), explicit opt-in host fallback, and `ExperimentRecord` runner.
 - [ ] **Phase 3 — Runtime Observability:** Bounded `sys.settrace` execution collector with secret filtering.
 - [ ] **Phase 4 — Investigation & Hypothesis Engine:** Bounded iterative agent state machine with local CPU inference (Ollama / `llama.cpp`) and deterministic fallback.
 - [ ] **Phase 5 — Automated Repair & Independent Verification:** Git diff generation, isolated worktree application, and baseline vs. patched verification verdicts.
@@ -33,11 +33,11 @@ FAULTLINE is designed as a **modular monolith** optimized for **16 GB RAM, CPU-o
 src/faultline/
 ├── config.py          # Local LLM defaults & hard iteration/model-call/sandbox budgets
 ├── logging.py         # Structured JSON logging with credential redaction
-├── cli.py             # CLI entrypoint (`faultline info`, `faultline analyze`)
+├── cli.py             # CLI entrypoint (`faultline info`, `faultline analyze`, `faultline test`)
 ├── models/            # Pydantic schemas (investigation, hypothesis, repository, repair, tools)
 ├── interfaces/        # Subsystem protocols (LLMProvider, ExecutionSandbox, ToolRegistry, InvestigationStore)
 ├── repo_intel/        # Phase 1: safe scanner, AST parser, NetworkX graphs, symbol/relevance index
-├── execution/         # Phase 2 (planned)
+├── execution/         # Phase 2: disposable workspaces, Docker/opt-in host sandboxes, ExperimentRunner
 ├── tracing/           # Phase 3 (planned)
 ├── agent/             # Phase 4 (planned)
 ├── repair/            # Phase 5 (planned)
@@ -84,6 +84,14 @@ Emit structured JSON output for tooling or downstream pipelines:
 
 ```powershell
 faultline analyze path/to/repo --query "checkout applies discount twice" --json
+```
+
+Run baseline or targeted pytest experiments in an isolated working copy:
+
+```powershell
+faultline test path/to/repo --target tests/test_checkout.py --json
+# If Docker daemon is unavailable and you explicitly opt into host subprocess execution:
+faultline test path/to/repo --allow-host-fallback --json
 ```
 
 ---
