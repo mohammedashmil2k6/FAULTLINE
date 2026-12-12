@@ -24,3 +24,4 @@ logs/
 .env
 .vscode/
 .idea/
+MASTER_PROMPT.md

@@ -6,7 +6,7 @@ build-backend = "hatchling.build"
 name = "faultline"
 version = "0.1.0"
 description = "Evidence-driven autonomous AI software debugging, investigation, and repair engineer."
-readme = "docs/ARCHITECTURE.md"
+readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "networkx>=3.3",
