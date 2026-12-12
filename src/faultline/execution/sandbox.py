@@ -14,6 +14,13 @@ from faultline.config import ExecutionBudgetConfig
 from faultline.execution.workspace import disposable_workspace, validate_pytest_targets
 from faultline.interfaces.sandbox import ExecutionSandbox
 from faultline.models.experiment import ExecutionEnvironment, ExecutionResult
+from faultline.tracing import (
+    TRACE_PLUGIN_MODULE,
+    ExecutionTrace,
+    TraceCapturePolicy,
+    install_trace_plugin,
+    load_trace_output,
+)
 
 _SAFE_HOST_ENV_KEYS: tuple[str, ...] = (
     "PATH",
@@ -46,9 +53,18 @@ def _scrubbed_env(workspace_copy: Path) -> dict[str, str]:
     return env
 
 
-def _build_pytest_args(targets: list[str]) -> list[str]:
+def _build_pytest_args(targets: list[str], extra_args: list[str] | None = None) -> list[str]:
     """Build deterministic, non-interactive pytest arguments."""
-    return ["-o", "addopts=", "-q", "--tb=short", "-p", "no:cacheprovider", *targets]
+    return [
+        "-o",
+        "addopts=",
+        "-q",
+        "--tb=short",
+        "-p",
+        "no:cacheprovider",
+        *(extra_args or []),
+        *targets,
+    ]
 
 
 def _run_bounded_process(
@@ -134,6 +150,8 @@ class DockerExecutionSandbox:
         container_name: str,
         workspace_copy: Path,
         targets: list[str],
+        *,
+        extra_pytest_args: list[str] | None = None,
     ) -> list[str]:
         """Construct hardened `docker run` arguments."""
         mount_spec = f"{workspace_copy.resolve()}:/workspace:rw"
@@ -164,21 +182,27 @@ class DockerExecutionSandbox:
             "python",
             "-m",
             "pytest",
-            *_build_pytest_args(targets),
+            *_build_pytest_args(targets, extra_pytest_args),
         ]
 
-    def run_pytest(
+    def _run_in_copy(
         self,
         workspace_root: Path,
-        targets: list[str] | None = None,
-        timeout_seconds: int = 60,
-    ) -> ExecutionResult:
-        """Run pytest inside a fresh disposable workspace copy mounted into Docker."""
+        targets: list[str] | None,
+        timeout_seconds: int,
+        trace_policy: TraceCapturePolicy | None,
+    ) -> tuple[ExecutionResult, ExecutionTrace | None]:
         with disposable_workspace(workspace_root) as copy_path:
             validated_targets = validate_pytest_targets(copy_path, targets)
+            extra_args: list[str] | None = None
+            if trace_policy is not None:
+                install_trace_plugin(copy_path, trace_policy)
+                extra_args = ["-p", TRACE_PLUGIN_MODULE]
             container_name = f"faultline-{uuid.uuid4().hex[:12]}"
-            cmd = self.build_docker_command(container_name, copy_path, validated_targets)
-            return _run_bounded_process(
+            cmd = self.build_docker_command(
+                container_name, copy_path, validated_targets, extra_pytest_args=extra_args
+            )
+            result = _run_bounded_process(
                 cmd,
                 timeout_seconds=timeout_seconds,
                 environment=self.environment_kind,
@@ -189,6 +213,29 @@ class DockerExecutionSandbox:
                     check=False,
                 ),
             )
+            trace = load_trace_output(copy_path) if trace_policy is not None else None
+            return result, trace
+
+    def run_pytest(
+        self,
+        workspace_root: Path,
+        targets: list[str] | None = None,
+        timeout_seconds: int = 60,
+    ) -> ExecutionResult:
+        """Run pytest inside a fresh disposable workspace copy mounted into Docker."""
+        result, _ = self._run_in_copy(workspace_root, targets, timeout_seconds, None)
+        return result
+
+    def run_traced_pytest(
+        self,
+        workspace_root: Path,
+        *,
+        policy: TraceCapturePolicy,
+        targets: list[str] | None = None,
+        timeout_seconds: int = 60,
+    ) -> tuple[ExecutionResult, ExecutionTrace | None]:
+        """Run pytest with bounded runtime tracing inside Docker."""
+        return self._run_in_copy(workspace_root, targets, timeout_seconds, policy)
 
 
 class UntrustedHostFallbackSandbox:
@@ -211,13 +258,13 @@ class UntrustedHostFallbackSandbox:
     def is_available(self) -> bool:
         return self.allow_fallback and Path(self.python_executable).exists()
 
-    def run_pytest(
+    def _run_in_copy(
         self,
         workspace_root: Path,
-        targets: list[str] | None = None,
-        timeout_seconds: int = 60,
-    ) -> ExecutionResult:
-        """Execute pytest in a disposable copy on the host if explicitly permitted."""
+        targets: list[str] | None,
+        timeout_seconds: int,
+        trace_policy: TraceCapturePolicy | None,
+    ) -> tuple[ExecutionResult, ExecutionTrace | None]:
         if not self.allow_fallback:
             raise SandboxUnavailableError(
                 "Docker is unavailable and untrusted host fallback is disabled. "
@@ -226,14 +273,46 @@ class UntrustedHostFallbackSandbox:
 
         with disposable_workspace(workspace_root) as copy_path:
             validated_targets = validate_pytest_targets(copy_path, targets)
-            cmd = [self.python_executable, "-m", "pytest", *_build_pytest_args(validated_targets)]
-            return _run_bounded_process(
+            extra_args: list[str] | None = None
+            if trace_policy is not None:
+                install_trace_plugin(copy_path, trace_policy)
+                extra_args = ["-p", TRACE_PLUGIN_MODULE]
+            cmd = [
+                self.python_executable,
+                "-m",
+                "pytest",
+                *_build_pytest_args(validated_targets, extra_args),
+            ]
+            result = _run_bounded_process(
                 cmd,
                 timeout_seconds=timeout_seconds,
                 environment=self.environment_kind,
                 cwd=copy_path,
                 env=_scrubbed_env(copy_path),
             )
+            trace = load_trace_output(copy_path) if trace_policy is not None else None
+            return result, trace
+
+    def run_pytest(
+        self,
+        workspace_root: Path,
+        targets: list[str] | None = None,
+        timeout_seconds: int = 60,
+    ) -> ExecutionResult:
+        """Execute pytest in a disposable copy on the host if explicitly permitted."""
+        result, _ = self._run_in_copy(workspace_root, targets, timeout_seconds, None)
+        return result
+
+    def run_traced_pytest(
+        self,
+        workspace_root: Path,
+        *,
+        policy: TraceCapturePolicy,
+        targets: list[str] | None = None,
+        timeout_seconds: int = 60,
+    ) -> tuple[ExecutionResult, ExecutionTrace | None]:
+        """Execute pytest with bounded runtime tracing in a disposable host copy."""
+        return self._run_in_copy(workspace_root, targets, timeout_seconds, policy)
 
 
 def select_sandbox(
