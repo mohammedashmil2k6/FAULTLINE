@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 _SECRET_PATTERN = re.compile(
-    r"(?i)(password|passwd|secret|token|api[_-]?key|dsn|authorization)\s*[:=]\s*([^\s,;'\"]+)"
+    r"(?i)(password|passwd|secret|token|api[_-]?key|dsn|authorization)\s*[:=]\s*['\"]?([^\s,;'\"]+)['\"]?"
 )
 
 

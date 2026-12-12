@@ -15,8 +15,8 @@ FAULTLINE is being built incrementally with each milestone verified by tests and
 - [x] **Phase 0 — Architecture & Foundation:** Core Pydantic v2 domain models, epistemic provenance (`observed_fact` / `inference` / `model_hypothesis` / `confirmed_finding`), typed allowlisted `ToolRegistry`, `WorkspacePathGuard`, structured secret-redacting logging, and CLI skeleton.
 - [x] **Phase 1 — Repository Intelligence Engine:** `.gitignore`-aware safe scanner, Python AST symbol/signature/call extractor, `NetworkX` import & call graphs, `pytest` target discovery, deterministic relevance ranking, and `faultline analyze`.
 - [x] **Phase 2 — Controlled Experiment Execution & Sandbox:** Disposable workspace copies, Docker isolation (`--network=none`, resource limits), explicit opt-in host fallback, and `ExperimentRecord` runner.
-- [ ] **Phase 3 — Runtime Observability:** Bounded `sys.settrace` execution collector with secret filtering.
-- [ ] **Phase 4 — Investigation & Hypothesis Engine:** Bounded iterative agent state machine with local CPU inference (Ollama / `llama.cpp`) and deterministic fallback.
+- [x] **Phase 3 — Runtime Observability:** Bounded `sys.settrace` execution collector with secret filtering (`faultline trace`).
+- [x] **Phase 4 — Investigation & Hypothesis Engine:** Bounded iterative agent state machine, allowlisted tools, competing hypotheses, local Ollama/`llama.cpp` inference, and deterministic fallback (`faultline investigate`).
 - [ ] **Phase 5 — Automated Repair & Independent Verification:** Git diff generation, isolated worktree application, and baseline vs. patched verification verdicts.
 - [ ] **Phase 6 — Persistent Investigation Memory:** SQLite history and retrieval of past investigations.
 - [ ] **Phase 7 — Developer UI:** FastAPI backend + React/TypeScript interface.
@@ -33,13 +33,13 @@ FAULTLINE is designed as a **modular monolith** optimized for **16 GB RAM, CPU-o
 src/faultline/
 ├── config.py          # Local LLM defaults & hard iteration/model-call/sandbox budgets
 ├── logging.py         # Structured JSON logging with credential redaction
-├── cli.py             # CLI entrypoint (`faultline info`, `faultline analyze`, `faultline test`)
+├── cli.py             # CLI entrypoint (`info`, `analyze`, `test`, `trace`, `investigate`)
 ├── models/            # Pydantic schemas (investigation, hypothesis, repository, repair, tools)
 ├── interfaces/        # Subsystem protocols (LLMProvider, ExecutionSandbox, ToolRegistry, InvestigationStore)
 ├── repo_intel/        # Phase 1: safe scanner, AST parser, NetworkX graphs, symbol/relevance index
 ├── execution/         # Phase 2: disposable workspaces, Docker/opt-in host sandboxes, ExperimentRunner
-├── tracing/           # Phase 3 (planned)
-├── agent/             # Phase 4 (planned)
+├── tracing/           # Phase 3: bounded sys.settrace collector, secret filter, sandbox trace plugin
+├── agent/             # Phase 4: Ollama/llama.cpp clients, allowlisted tools, HypothesisManager, state machine
 ├── repair/            # Phase 5 (planned)
 ├── memory/            # Phase 6 (planned)
 └── api/               # Phase 7 (planned)
@@ -92,6 +92,20 @@ Run baseline or targeted pytest experiments in an isolated working copy:
 faultline test path/to/repo --target tests/test_checkout.py --json
 # If Docker daemon is unavailable and you explicitly opt into host subprocess execution:
 faultline test path/to/repo --allow-host-fallback --json
+```
+
+Trace runtime function calls, exceptions, and redacted locals during a test run:
+
+```powershell
+faultline trace path/to/repo --target tests/test_checkout.py --capture-locals --allow-host-fallback
+```
+
+Run a bounded investigation with competing hypotheses and structured evidence:
+
+```powershell
+faultline investigate path/to/repo --bug "checkout applies discount twice" --provider deterministic --allow-host-fallback
+# Or using a local Ollama model (e.g. qwen2.5-coder:3b-instruct-q4_K_M):
+faultline investigate path/to/repo --bug "checkout applies discount twice" --provider ollama
 ```
 
 ---

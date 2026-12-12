@@ -7,7 +7,8 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from faultline import __version__
-from faultline.config import FaultlineSettings
+from faultline.agent import InvestigationEngine, create_llm_provider
+from faultline.config import ExecutionBudgetConfig, FaultlineSettings
 from faultline.execution import (
     ExperimentRunner,
     InvalidTargetError,
@@ -16,6 +17,30 @@ from faultline.execution import (
 )
 from faultline.logging import configure_logging
 from faultline.repo_intel import analyze_repository
+from faultline.tracing import TraceCapturePolicy
+
+
+def _add_execution_options(subparser: argparse.ArgumentParser) -> None:
+    """Register shared repo/target/sandbox flags for test and trace subcommands."""
+    subparser.add_argument("repo_path", type=Path, help="Path to target Python repository.")
+    subparser.add_argument(
+        "--target",
+        action="append",
+        dest="targets",
+        default=None,
+        help="Optional pytest file or node ID to run (can be passed multiple times).",
+    )
+    subparser.add_argument(
+        "--allow-host-fallback",
+        action="store_true",
+        help="Allow untrusted host subprocess execution if Docker is unavailable.",
+    )
+    subparser.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        help="Emit structured JSON output.",
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -51,24 +76,43 @@ def build_parser() -> argparse.ArgumentParser:
         "test",
         help="Run baseline or targeted pytest experiments in an isolated copy.",
     )
-    test_parser.add_argument("repo_path", type=Path, help="Path to target Python repository.")
-    test_parser.add_argument(
-        "--target",
-        action="append",
-        dest="targets",
-        default=None,
-        help="Optional pytest file or node ID to run (can be passed multiple times).",
+    _add_execution_options(test_parser)
+
+    trace_parser = subparsers.add_parser(
+        "trace",
+        help="Run a traced pytest experiment and capture a bounded runtime trace.",
     )
-    test_parser.add_argument(
+    _add_execution_options(trace_parser)
+    trace_parser.add_argument(
+        "--capture-locals",
+        action="store_true",
+        help="Capture non-sensitive local variables with automatic secret redaction.",
+    )
+
+    inv_parser = subparsers.add_parser(
+        "investigate",
+        help="Run a bounded AI/deterministic debugging investigation on a repository.",
+    )
+    inv_parser.add_argument("repo_path", type=Path, help="Path to target Python repository.")
+    inv_parser.add_argument("--bug", required=True, type=str, help="Natural-language bug report.")
+    inv_parser.add_argument("--error", default=None, type=str, help="Optional error/traceback.")
+    inv_parser.add_argument(
+        "--provider",
+        choices=["deterministic", "ollama", "llamacpp"],
+        default=None,
+        help="Override configured LLM provider.",
+    )
+    inv_parser.add_argument("--model", default=None, type=str, help="Override local model name.")
+    inv_parser.add_argument(
         "--allow-host-fallback",
         action="store_true",
         help="Allow untrusted host subprocess execution if Docker is unavailable.",
     )
-    test_parser.add_argument(
+    inv_parser.add_argument(
         "--json",
         action="store_true",
         dest="as_json",
-        help="Emit the ExperimentRecord as JSON.",
+        help="Emit full InvestigationState and EngineeringReport as JSON.",
     )
     return parser
 
@@ -98,6 +142,21 @@ def _run_analyze(repo_path: Path, query: str | None, as_json: bool) -> int:
     return 0
 
 
+def _build_runner(
+    allow_host_fallback: bool,
+    settings: FaultlineSettings,
+) -> ExperimentRunner:
+    budget = settings.budget.model_copy(
+        update={
+            "allow_untrusted_host_fallback": (
+                allow_host_fallback or settings.budget.allow_untrusted_host_fallback
+            )
+        }
+    )
+    sandbox = select_sandbox(budget)
+    return ExperimentRunner(sandbox, timeout_seconds=budget.command_timeout_seconds)
+
+
 def _run_test(
     repo_path: Path,
     targets: list[str] | None,
@@ -106,16 +165,8 @@ def _run_test(
     settings: FaultlineSettings,
 ) -> int:
     """Execute a Phase 2 controlled pytest experiment."""
-    budget = settings.budget.model_copy(
-        update={
-            "allow_untrusted_host_fallback": (
-                allow_host_fallback or settings.budget.allow_untrusted_host_fallback
-            )
-        }
-    )
     try:
-        sandbox = select_sandbox(budget)
-        runner = ExperimentRunner(sandbox, timeout_seconds=budget.command_timeout_seconds)
+        runner = _build_runner(allow_host_fallback, settings)
         record = (
             runner.run_pytest_experiment(
                 repo_path,
@@ -134,6 +185,112 @@ def _run_test(
     else:
         print(f"[{record.execution.environment}] {record.conclusion}")
     return 0 if record.execution.exit_code == 0 else 1
+
+
+def _run_trace(
+    repo_path: Path,
+    targets: list[str] | None,
+    allow_host_fallback: bool,
+    capture_locals: bool,
+    as_json: bool,
+    settings: FaultlineSettings,
+) -> int:
+    """Execute a Phase 3 traced pytest experiment."""
+    try:
+        runner = _build_runner(allow_host_fallback, settings)
+        policy = TraceCapturePolicy(capture_locals=capture_locals)
+        record, trace = runner.run_traced_experiment(
+            repo_path,
+            objective="Traced pytest experiment",
+            targets=targets,
+            policy=policy,
+        )
+    except (FileNotFoundError, InvalidTargetError, SandboxUnavailableError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+
+    if as_json:
+        payload = {
+            "experiment": record.model_dump(mode="json"),
+            "trace": trace.model_dump(mode="json") if trace is not None else None,
+        }
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"[{record.execution.environment}] {record.conclusion}")
+        if trace is not None:
+            print(
+                f"Trace: {trace.summary.captured_calls} calls, "
+                f"{len(trace.summary.exceptions)} exceptions, "
+                f"{trace.summary.redacted_keys_count} redactions"
+            )
+            for line in trace.to_compact_timeline(limit=15):
+                print(f"  {line}")
+    return 0 if record.execution.exit_code == 0 else 1
+
+
+def _resolve_budget(
+    allow_host_fallback: bool,
+    settings: FaultlineSettings,
+) -> ExecutionBudgetConfig:
+    return settings.budget.model_copy(
+        update={
+            "allow_untrusted_host_fallback": (
+                allow_host_fallback or settings.budget.allow_untrusted_host_fallback
+            )
+        }
+    )
+
+
+def _run_investigate(
+    args: argparse.Namespace,
+    settings: FaultlineSettings,
+) -> int:
+    """Execute a Phase 4 bounded bug investigation."""
+    budget = _resolve_budget(args.allow_host_fallback, settings)
+    llm_cfg = settings.llm.model_copy(
+        update={
+            k: v
+            for k, v in (("provider", args.provider), ("model_name", args.model))
+            if v is not None
+        }
+    )
+    effective_settings = settings.model_copy(update={"budget": budget, "llm": llm_cfg})
+    try:
+        sandbox = select_sandbox(budget)
+        llm = create_llm_provider(llm_cfg)
+        engine = InvestigationEngine(
+            settings=effective_settings,
+            sandbox=sandbox,
+            llm=llm,
+        )
+        state, report = engine.investigate(
+            args.repo_path,
+            args.bug,
+            initial_error=args.error,
+        )
+    except (FileNotFoundError, InvalidTargetError, SandboxUnavailableError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+
+    if args.as_json:
+        print(
+            json.dumps(
+                {
+                    "state": state.model_dump(mode="json"),
+                    "report": report.model_dump(mode="json"),
+                },
+                indent=2,
+            )
+        )
+    else:
+        print(f"Investigation {report.investigation_id} [{state.stopping_reason}]")
+        print(f"Root cause (conf={report.confidence}): {report.root_cause}")
+        print(f"Experiments run: {report.experiments_run}, Hypotheses: {len(state.hypotheses)}")
+        if report.remaining_uncertainty:
+            print("Remaining uncertainty:")
+            for item in report.remaining_uncertainty:
+                print(f"  - {item}")
+    return 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -158,6 +315,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.as_json,
             settings,
         )
+
+    if args.command == "trace":
+        return _run_trace(
+            args.repo_path,
+            args.targets,
+            args.allow_host_fallback,
+            args.capture_locals,
+            args.as_json,
+            settings,
+        )
+
+    if args.command == "investigate":
+        return _run_investigate(args, settings)
 
     parser.print_help()
     return 0
