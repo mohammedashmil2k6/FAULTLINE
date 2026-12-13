@@ -16,6 +16,8 @@ from faultline.execution import (
     select_sandbox,
 )
 from faultline.logging import configure_logging
+from faultline.models import RepairVerdict
+from faultline.repair import DiffValidationError, IndependentVerifier, RepairGenerator
 from faultline.repo_intel import analyze_repository
 from faultline.tracing import TraceCapturePolicy
 
@@ -104,6 +106,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     inv_parser.add_argument("--model", default=None, type=str, help="Override local model name.")
     inv_parser.add_argument(
+        "--repair",
+        action="store_true",
+        help="Attempt candidate patch synthesis and independent verification.",
+    )
+    inv_parser.add_argument(
         "--allow-host-fallback",
         action="store_true",
         help="Allow untrusted host subprocess execution if Docker is unavailable.",
@@ -113,6 +120,18 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         dest="as_json",
         help="Emit full InvestigationState and EngineeringReport as JSON.",
+    )
+
+    verify_parser = subparsers.add_parser(
+        "verify-patch",
+        help="Independently verify a unified diff patch in an isolated working copy.",
+    )
+    _add_execution_options(verify_parser)
+    verify_parser.add_argument(
+        "--patch-file",
+        required=True,
+        type=Path,
+        help="Path to a Git-compatible unified diff file.",
     )
     return parser
 
@@ -267,6 +286,7 @@ def _run_investigate(
             args.repo_path,
             args.bug,
             initial_error=args.error,
+            attempt_repair=args.repair,
         )
     except (FileNotFoundError, InvalidTargetError, SandboxUnavailableError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
@@ -285,12 +305,65 @@ def _run_investigate(
     else:
         print(f"Investigation {report.investigation_id} [{state.stopping_reason}]")
         print(f"Root cause (conf={report.confidence}): {report.root_cause}")
-        print(f"Experiments run: {report.experiments_run}, Hypotheses: {len(state.hypotheses)}")
+        print(
+            f"Experiments run: {report.experiments_run}, "
+            f"Hypotheses: {len(state.hypotheses)}, "
+            f"Verdict: {report.verification_verdict}"
+        )
+        if report.proposed_repair_diff:
+            print("Proposed repair diff:\n" + report.proposed_repair_diff)
         if report.remaining_uncertainty:
             print("Remaining uncertainty:")
             for item in report.remaining_uncertainty:
                 print(f"  - {item}")
     return 0
+
+
+def _run_verify_patch(args: argparse.Namespace, settings: FaultlineSettings) -> int:
+    """Execute Phase 5 independent patch verification against a repository."""
+    budget = _resolve_budget(args.allow_host_fallback, settings)
+    try:
+        patch_path: Path = args.patch_file
+        if not patch_path.is_file():
+            raise FileNotFoundError(f"Patch file not found: {patch_path}")
+        diff_text = patch_path.read_text(encoding="utf-8", errors="replace")
+        sandbox = select_sandbox(budget)
+        generator = RepairGenerator()
+        candidate = generator.propose_from_diff(
+            args.repo_path,
+            unified_diff=diff_text,
+            description=f"Patch from {patch_path.name}",
+        )
+        verifier = IndependentVerifier(
+            sandbox,
+            timeout_seconds=budget.command_timeout_seconds,
+        )
+        result = verifier.verify_patch(
+            args.repo_path,
+            candidate,
+            reproduction_targets=args.targets,
+        )
+    except (
+        FileNotFoundError,
+        DiffValidationError,
+        InvalidTargetError,
+        SandboxUnavailableError,
+    ) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+
+    if args.as_json:
+        print(result.model_dump_json(indent=2))
+    else:
+        print(f"Patch {result.patch_id}: {result.verdict}")
+        for reason in result.failure_reasons:
+            print(f"  - {reason}")
+    return (
+        0
+        if result.verdict
+        in {RepairVerdict.VERIFIED_REPAIR, RepairVerdict.PARTIALLY_VERIFIED_REPAIR}
+        else 1
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -328,6 +401,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "investigate":
         return _run_investigate(args, settings)
+
+    if args.command == "verify-patch":
+        return _run_verify_patch(args, settings)
 
     parser.print_help()
     return 0

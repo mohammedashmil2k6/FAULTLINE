@@ -23,6 +23,7 @@ from faultline.models.investigation import (
 )
 from faultline.models.repair import RepairVerdict
 from faultline.models.tools import ToolCallRequest
+from faultline.repair import IndependentVerifier, RepairGenerator, register_repair_tools
 from faultline.repo_intel.index import RepositoryIndex, analyze_repository
 
 _SYSTEM_GUARD = (
@@ -377,6 +378,7 @@ class InvestigationEngine:
         bug_description: str,
         *,
         initial_error: str | None = None,
+        attempt_repair: bool = False,
     ) -> tuple[InvestigationState, EngineeringReport]:
         """Run a complete bounded investigation and produce an EngineeringReport."""
         started = time.perf_counter()
@@ -404,6 +406,12 @@ class InvestigationEngine:
             timeout_seconds=self.settings.budget.command_timeout_seconds,
         )
         registry = build_investigation_registry(repo_path, index, runner)
+        repair_gen = RepairGenerator(self.llm)
+        verifier = IndependentVerifier(
+            self.sandbox,
+            timeout_seconds=self.settings.budget.command_timeout_seconds,
+        )
+        register_repair_tools(registry, repo_path, repair_gen, verifier)
 
         # Run initial traced test against related tests (or full suite if small/unknown).
         related_targets: list[str] = []
@@ -507,6 +515,52 @@ class InvestigationEngine:
             except LLMGenerationError:
                 pass
 
+        proposed_diff: str | None = None
+        verdict = RepairVerdict.INVESTIGATION_INCONCLUSIVE
+
+        if attempt_repair and self._budget_exhausted(state, started) is None:
+            state.phase = InvestigationPhase.GENERATE_PATCH
+            if self._use_ai_reasoning():
+                state.model_calls_used += 1
+            candidates = repair_gen.generate_candidates(
+                repo_path,
+                state,
+                root_cause=root_cause_text,
+            )
+            state.candidate_patches = candidates
+            self._audit(
+                state,
+                "generate_patch",
+                f"Generated {len(candidates)} candidate patch(es).",
+            )
+            if candidates:
+                state.phase = InvestigationPhase.VERIFY_PATCH
+                ranked_patches, best_patch = verifier.verify_candidates(
+                    repo_path,
+                    candidates,
+                    reproduction_targets=baseline_failed or None,
+                )
+                state.candidate_patches = ranked_patches
+                if best_patch is not None and best_patch.verification is not None:
+                    proposed_diff = best_patch.unified_diff
+                    verdict = best_patch.verification.verdict
+                    if verdict == RepairVerdict.VERIFIED_REPAIR:
+                        state.stopping_reason = StoppingReason.VERIFIED_REPAIR_FOUND
+                        uncertainty = [
+                            u
+                            for u in uncertainty
+                            if "has not yet been confirmed" not in u
+                        ]
+                    self._audit(
+                        state,
+                        "verify_patch",
+                        f"Patch {best_patch.patch_id} verdict: {verdict}.",
+                    )
+                else:
+                    verdict = RepairVerdict.REJECTED_REPAIR
+                    uncertainty.append("All generated candidate patches failed verification.")
+                    self._audit(state, "verify_patch", "All candidate patches rejected.")
+
         if state.stopping_reason is None:
             state.stopping_reason = (
                 StoppingReason.INSUFFICIENT_EVIDENCE
@@ -522,8 +576,8 @@ class InvestigationEngine:
             confidence=top_hyp.confidence if top_hyp else 0.0,
             evidence_summary=[f"[{ev.kind}] {ev.summary}" for ev in state.evidence],
             experiments_run=len(state.experiments),
-            proposed_repair_diff=None,
-            verification_verdict=RepairVerdict.INVESTIGATION_INCONCLUSIVE,
+            proposed_repair_diff=proposed_diff,
+            verification_verdict=verdict,
             remaining_uncertainty=list(dict.fromkeys(uncertainty)),
         )
         return state, report
