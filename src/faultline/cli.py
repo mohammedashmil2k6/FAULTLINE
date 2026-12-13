@@ -8,6 +8,13 @@ from pathlib import Path
 
 from faultline import __version__
 from faultline.agent import InvestigationEngine, create_llm_provider
+from faultline.benchmark import (
+    BenchmarkConfigMode,
+    BenchmarkRunner,
+    DefectCategory,
+    build_benchmark_dataset,
+    format_markdown_report,
+)
 from faultline.config import ExecutionBudgetConfig, FaultlineSettings
 from faultline.execution import (
     ExperimentRunner,
@@ -170,6 +177,34 @@ def build_parser() -> argparse.ArgumentParser:
     serve_parser.add_argument("--host", type=str, default="127.0.0.1", help="Bind host.")
     serve_parser.add_argument("--port", type=int, default=8000, help="Bind port.")
     serve_parser.add_argument("--db-path", type=Path, default=None, help="SQLite database path.")
+
+    bench_parser = subparsers.add_parser(
+        "benchmark",
+        help="Run the seeded defect evaluation benchmark across Configs A, B, and C.",
+    )
+    bench_parser.add_argument("--limit", type=int, default=9, help="Number of cases to run.")
+    bench_parser.add_argument(
+        "--category",
+        action="append",
+        dest="categories",
+        choices=[c.value for c in DefectCategory],
+        default=None,
+        help="Filter benchmark cases by defect category.",
+    )
+    bench_parser.add_argument(
+        "--provider",
+        choices=["deterministic", "ollama", "llamacpp"],
+        default=None,
+        help="Override LLM provider.",
+    )
+    bench_parser.add_argument("--model", default=None, type=str, help="Override local model.")
+    bench_parser.add_argument(
+        "--allow-host-fallback",
+        action="store_true",
+        help="Allow untrusted host subprocess execution if Docker is unavailable.",
+    )
+    bench_parser.add_argument("--out-md", type=Path, default=None, help="Save Markdown report.")
+    bench_parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON.")
     return parser
 
 
@@ -486,6 +521,55 @@ def _run_serve(args: argparse.Namespace, settings: FaultlineSettings) -> int:
     return 0
 
 
+def _run_benchmark(args: argparse.Namespace, settings: FaultlineSettings) -> int:
+    """Run Phase 8 reproducible evaluation benchmark across A, B, and C."""
+    budget = _resolve_budget(args.allow_host_fallback, settings)
+    llm_cfg = settings.llm.model_copy(
+        update={
+            k: v
+            for k, v in (("provider", args.provider), ("model_name", args.model))
+            if v is not None
+        }
+    )
+    effective_settings = settings.model_copy(update={"budget": budget, "llm": llm_cfg})
+    try:
+        sandbox = select_sandbox(budget)
+    except SandboxUnavailableError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+
+    all_cases = build_benchmark_dataset()
+    filtered = all_cases
+    if args.categories:
+        wanted = {DefectCategory(c) for c in args.categories}
+        filtered = [c for c in all_cases if c.category in wanted]
+    selected = filtered[: max(1, args.limit)]
+
+    runner = BenchmarkRunner(
+        settings=effective_settings,
+        sandbox=sandbox,
+        llm=create_llm_provider(llm_cfg),
+    )
+    report = runner.run_suite(
+        selected,
+        configs=[
+            BenchmarkConfigMode.A_LIMITED_PROMPT,
+            BenchmarkConfigMode.B_INDEXED_CONTEXT,
+            BenchmarkConfigMode.C_FULL_FAULTLINE,
+        ],
+        total_dataset_size=len(all_cases),
+    )
+    md = format_markdown_report(report)
+    if args.out_md:
+        args.out_md.write_text(md, encoding="utf-8")
+
+    if args.as_json:
+        print(report.model_dump_json(indent=2))
+    else:
+        print(md)
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the FAULTLINE CLI."""
     parser = build_parser()
@@ -533,6 +617,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "serve":
         return _run_serve(args, settings)
+
+    if args.command == "benchmark":
+        return _run_benchmark(args, settings)
 
     parser.print_help()
     return 0
