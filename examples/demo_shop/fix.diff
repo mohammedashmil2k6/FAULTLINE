@@ -1,0 +1,12 @@
+--- a/src/demo_shop/pricing.py
++++ b/src/demo_shop/pricing.py
+@@ -5,8 +5,7 @@
+     """Apply a percentage discount (0.0 <= rate <= 1.0) to a cart total."""
+     if rate < 0.0 or rate > 1.0:
+         raise ValueError("discount rate must be between 0.0 and 1.0")
+-    # Intentional demo defect: rate is applied twice.
+-    return round(total * (1.0 - rate) * (1.0 - rate), 2)
++    return round(total * (1.0 - rate), 2)
+ 
+ 
+ def bulk_tier_discount(quantity: int, unit_price: float) -> float:

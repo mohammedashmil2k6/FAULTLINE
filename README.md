@@ -21,7 +21,7 @@ FAULTLINE is being built incrementally with each milestone verified by tests and
 - [x] **Phase 6 — Persistent Investigation Memory:** SQLite history and retrieval of past investigations (`faultline history`, `faultline show`).
 - [x] **Phase 7 — Developer UI:** FastAPI backend (`faultline serve`) and React + TypeScript + Vite dark developer interface.
 - [x] **Phase 8 — Evaluation Benchmark:** 54 seeded Python defects across 9 categories comparing Configs A, B, and C (`faultline benchmark`).
-- [ ] **Phase 9 — Final Productization:** Demo repositories, security review, and benchmark report.
+- [x] **Phase 9 — Final Productization:** Demo repository (`examples/demo_shop`), architecture/security/config docs, and technical report.
 
 ---
 
@@ -33,7 +33,7 @@ FAULTLINE is designed as a **modular monolith** optimized for **16 GB RAM, CPU-o
 src/faultline/
 ├── config.py          # Local LLM defaults & hard iteration/model-call/sandbox budgets
 ├── logging.py         # Structured JSON logging with credential redaction
-├── cli.py             # CLI entrypoint (`info`, `analyze`, `test`, `trace`, `investigate`, `verify-patch`, `history`, `show`)
+├── cli.py             # CLI entrypoint (`info`, `analyze`, `test`, `trace`, `investigate`, `verify-patch`, `history`, `show`, `serve`, `benchmark`)
 ├── models/            # Pydantic schemas (investigation, hypothesis, repository, repair, tools)
 ├── interfaces/        # Subsystem protocols (LLMProvider, ExecutionSandbox, ToolRegistry, InvestigationStore)
 ├── repo_intel/        # Phase 1: safe scanner, AST parser, NetworkX graphs, symbol/relevance index
@@ -47,9 +47,11 @@ src/faultline/
 ```
 And `frontend/` houses the React + TypeScript + Vite dark engineering UI.
 
-For detailed module boundaries and threat model documentation, see:
+For detailed documentation, see:
 - [Architecture Overview](docs/ARCHITECTURE.md)
 - [Security & Isolation Model](docs/SECURITY.md)
+- [Configuration Guide](docs/CONFIGURATION.md)
+- [Technical Report & Demo Guide](docs/TECHNICAL_REPORT.md)
 
 ---
 
@@ -65,7 +67,19 @@ For detailed module boundaries and threat model documentation, see:
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install -e ".[dev]"
+pip install -e ".[dev,api]"
+# Optional: build the React/TypeScript UI bundle (requires Node.js LTS)
+cd frontend; npm install; npm run build; cd ..
+```
+
+### Quick Demo (`examples/demo_shop`)
+
+```powershell
+faultline analyze examples/demo_shop --query "apply_discount applies discount twice"
+faultline investigate examples/demo_shop --bug "apply_discount applies discount twice" --allow-host-fallback
+faultline verify-patch examples/demo_shop --patch-file examples/demo_shop/fix.diff --allow-host-fallback
+faultline benchmark --limit 9 --allow-host-fallback
+faultline serve
 ```
 
 ### Usage

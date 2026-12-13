@@ -2,24 +2,26 @@
 
 ## 1. Threat Model
 
-FAULTLINE inspects and executes untrusted Python repositories, test suites, and LLM-proposed patches. Threats include:
+FAULTLINE inspects and executes untrusted Python repositories, test suites, and LLM-proposed patches.
 
-1. **Malicious or unsafe repository code**: `conftest.py`, `setup.py`, module import side effects, or tests executing arbitrary OS commands, exfiltrating host files/credentials, or making network calls.
-2. **Prompt injection in untrusted repo artifacts**: Comments, docstrings, exception messages, or test outputs attempting to hijack the investigation agent or override tool constraints.
-3. **Path traversal / symlink escapes**: Tool calls referencing `../../` or symlinks pointing outside the target repository workspace.
-4. **Secret leakage**: Passwords, API tokens, database URLs, or environment variables leaking from runtime traces into logs, SQLite memory, or LLM prompts.
+| Threat Vector | Risk | Mitigation Implemented |
+|---|---|---|
+| Malicious code in target repo (`conftest.py`, tests, imports) | Host filesystem/credential access, network exfiltration, fork bombs | `DockerExecutionSandbox`: `--network=none`, `--cap-drop=ALL`, `--security-opt=no-new-privileges:true`, `--memory`, `--cpus`, `--pids-limit`, hard timeout + `docker rm -f` |
+| Prompt injection in source comments, docstrings, or test output | Hijacking agent tool calls or overriding constraints | System prompt untrusted-data framing + strict `ToolRegistry` allowlist (zero arbitrary shell execution) |
+| Path traversal or symlink escape | Reading/patching host files outside target repo | `WorkspacePathGuard.resolve_inside()` resolves symlinks and enforces `relative_to(root)`; `validate_pytest_targets()` blocks option-flag injection |
+| Original repository corruption | Losing user code from bad candidate patches | All execution and patching runs inside `disposable_workspace()` temp copies; original repository is read-only to repair/execution steps |
+| Credential/PII leakage into traces, SQLite, or LLM prompts | Exposing passwords, tokens, DSNs, or `os.environ` | `SensitiveDataFilter` + `redact_secrets()` + recursive JSON redaction in `SQLiteInvestigationStore` |
 
-## 2. Security Controls
+## 2. Execution Isolation Controls & Fallback Trade-offs
 
-- **Zero arbitrary shell execution by the LLM**: Tools are strictly allowlisted and typed via Pydantic schemas.
-- **Containerized execution boundary (primary)**: Disposable rootless/non-privileged Docker containers with `--network=none`, read-only/ephemeral copies, CPU/memory/PID/time limits, and no host credential mounts.
-- **Path confinement**: Every file path is resolved (`realpath`) and verified to remain strictly inside the permitted workspace root before reading or patching.
-- **Trace redaction**: Sensitive keys and patterns (passwords, tokens, API keys, DSNs, `os.environ`) are filtered/redacted before entering logs or LLM context.
-- **Original repository preservation**: Candidate patches are only applied to disposable copies or temporary git worktrees.
+- **Primary isolation (`docker_isolated`)**: Runs `pytest` and the standalone stdlib trace plugin inside an ephemeral `python:3.12-slim` container with networking disabled and resource limits enforced.
+- **Explicit opt-in fallback (`untrusted_host_fallback`)**: Disabled by default (`allow_untrusted_host_fallback=False`). If Docker is unavailable, FAULTLINE refuses execution unless the user explicitly passes `--allow-host-fallback` (or sets the env flag).
+- **Security guarantees lost under host fallback**:
+  - An ordinary host subprocess is **NOT a security sandbox**.
+  - Even though `UntrustedHostFallbackSandbox` runs in a disposable copy with scrubbed environment variables and `PYTHONNOUSERSITE=1`, it still shares the user's OS privileges, local network access, and host filesystem permissions.
 
-## 3. Fallback Limitations (If Docker Is Unavailable)
+## 3. Known Limitations
 
-If Docker is unavailable or daemonless execution cannot be used:
-- An ordinary host `subprocess` with `PYTHONPATH` isolation and timeouts **is NOT a security sandbox**.
-- A host subprocess still shares the user's OS privileges, local filesystem read access (unless OS-level sandboxing is applied), and network stack.
-- Therefore, Phase 2+ will clearly distinguish `docker_isolated` execution from `untrusted_host_fallback` (requiring explicit opt-in and warning the user about lost isolation guarantees).
+1. Repositories requiring external C-extension wheels or PyPI packages not present in `python:3.12-slim` cannot install network dependencies under `--network=none` without pre-built custom base images.
+2. Static `SensitiveDataFilter` key/pattern matching reduces credential leakage risk, but obfuscated secrets with non-standard variable names cannot be guaranteed caught.
+3. Host fallback should only be used on repositories you trust when Docker is unavailable.
