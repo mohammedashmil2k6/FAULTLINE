@@ -12,6 +12,7 @@ from faultline.agent.tools import build_investigation_registry
 from faultline.config import FaultlineSettings
 from faultline.execution.runner import ExperimentRunner
 from faultline.interfaces.llm import LLMGenerationError, LLMProvider
+from faultline.interfaces.memory import InvestigationStore
 from faultline.interfaces.sandbox import ExecutionSandbox
 from faultline.models.hypothesis import EpistemicKind, HypothesisStatus
 from faultline.models.investigation import (
@@ -76,10 +77,12 @@ class InvestigationEngine:
         settings: FaultlineSettings,
         sandbox: ExecutionSandbox,
         llm: LLMProvider,
+        memory: InvestigationStore | None = None,
     ) -> None:
         self.settings = settings
         self.sandbox = sandbox
         self.llm = llm
+        self.memory = memory
 
     def _audit(self, state: InvestigationState, action: str, detail: str) -> None:
         state.audit_log.append(
@@ -119,9 +122,11 @@ class InvestigationEngine:
         repo_summary: str,
         baseline_conclusion: str,
         trace_exceptions: list[str],
+        prior_hints: list[str] | None = None,
     ) -> None:
         state.phase = InvestigationPhase.HYPOTHESIZE
         if self._use_ai_reasoning():
+            hints_text = "; ".join(prior_hints or []) or "none"
             prompt = (
                 f"Bug report: {state.bug_description}\n"
                 f"Initial error: {state.initial_error or 'none'}\n"
@@ -129,6 +134,7 @@ class InvestigationEngine:
                 f"Relevant files: {', '.join(state.relevant_files[:5])}\n"
                 f"Baseline test result: {baseline_conclusion}\n"
                 f"Observed exceptions: {'; '.join(trace_exceptions[:5]) or 'none'}\n"
+                f"Prior similar cases (UNVERIFIED HINTS ONLY): {hints_text}\n"
                 "Propose 2 to 4 competing root-cause hypotheses and concrete experiments."
             )
             try:
@@ -390,6 +396,27 @@ class InvestigationEngine:
         )
         hyp_mgr = HypothesisManager(state)
 
+        prior_hints: list[str] = []
+        if self.memory is not None:
+            similar_reports = self.memory.search_similar(bug_description, limit=2)
+            for prev in similar_reports:
+                hint = (
+                    f"{prev.investigation_id} ({prev.verification_verdict}): "
+                    f"{prev.root_cause or prev.bug_summary}"
+                )
+                prior_hints.append(hint)
+                hyp_mgr.record_evidence(
+                    kind=EpistemicKind.INFERENCE,
+                    summary=f"Historical hint (requires independent verification): {hint}",
+                    source_ref=f"memory:{prev.investigation_id}",
+                )
+            if prior_hints:
+                self._audit(
+                    state,
+                    "memory_retrieve",
+                    f"Retrieved {len(prior_hints)} similar prior case(s).",
+                )
+
         # Phase: OBSERVE (static repository intelligence + traced baseline test)
         query_text = f"{bug_description} {initial_error or ''}".strip()
         analysis, index = analyze_repository(repo_path, query=query_text)
@@ -458,6 +485,7 @@ class InvestigationEngine:
             analysis.repo_map.summary,
             baseline_conclusion,
             trace_exceptions,
+            prior_hints=prior_hints,
         )
 
         # Bounded iterative investigation loop
@@ -580,4 +608,7 @@ class InvestigationEngine:
             verification_verdict=verdict,
             remaining_uncertainty=list(dict.fromkeys(uncertainty)),
         )
+        if self.memory is not None:
+            self.memory.save_state(state)
+            self.memory.save_report(report)
         return state, report

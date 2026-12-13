@@ -18,7 +18,7 @@ FAULTLINE is being built incrementally with each milestone verified by tests and
 - [x] **Phase 3 — Runtime Observability:** Bounded `sys.settrace` execution collector with secret filtering (`faultline trace`).
 - [x] **Phase 4 — Investigation & Hypothesis Engine:** Bounded iterative agent state machine, allowlisted tools, competing hypotheses, local Ollama/`llama.cpp` inference, and deterministic fallback (`faultline investigate`).
 - [x] **Phase 5 — Automated Repair & Independent Verification:** Git unified diff generation/validation, isolated working-copy patching, syntax/AST checks, and baseline vs. patched verification (`faultline verify-patch`, `--repair`).
-- [ ] **Phase 6 — Persistent Investigation Memory:** SQLite history and retrieval of past investigations.
+- [x] **Phase 6 — Persistent Investigation Memory:** SQLite history and retrieval of past investigations (`faultline history`, `faultline show`).
 - [ ] **Phase 7 — Developer UI:** FastAPI backend + React/TypeScript interface.
 - [ ] **Phase 8 — Evaluation Benchmark:** Seeded Python defect suite comparing baseline prompting vs. indexed context vs. full FAULTLINE.
 - [ ] **Phase 9 — Final Productization:** Demo repositories, security review, and benchmark report.
@@ -33,7 +33,7 @@ FAULTLINE is designed as a **modular monolith** optimized for **16 GB RAM, CPU-o
 src/faultline/
 ├── config.py          # Local LLM defaults & hard iteration/model-call/sandbox budgets
 ├── logging.py         # Structured JSON logging with credential redaction
-├── cli.py             # CLI entrypoint (`info`, `analyze`, `test`, `trace`, `investigate`, `verify-patch`)
+├── cli.py             # CLI entrypoint (`info`, `analyze`, `test`, `trace`, `investigate`, `verify-patch`, `history`, `show`)
 ├── models/            # Pydantic schemas (investigation, hypothesis, repository, repair, tools)
 ├── interfaces/        # Subsystem protocols (LLMProvider, ExecutionSandbox, ToolRegistry, InvestigationStore)
 ├── repo_intel/        # Phase 1: safe scanner, AST parser, NetworkX graphs, symbol/relevance index
@@ -41,7 +41,7 @@ src/faultline/
 ├── tracing/           # Phase 3: bounded sys.settrace collector, secret filter, sandbox trace plugin
 ├── agent/             # Phase 4: Ollama/llama.cpp clients, allowlisted tools, HypothesisManager, state machine
 ├── repair/            # Phase 5: unified diff engine, RepairGenerator, IndependentVerifier, repair tools
-├── memory/            # Phase 6 (planned)
+├── memory/            # Phase 6: SQLiteInvestigationStore, case similarity retrieval, history summaries
 └── api/               # Phase 7 (planned)
 ```
 

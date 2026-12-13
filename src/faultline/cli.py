@@ -16,6 +16,7 @@ from faultline.execution import (
     select_sandbox,
 )
 from faultline.logging import configure_logging
+from faultline.memory import SQLiteInvestigationStore
 from faultline.models import RepairVerdict
 from faultline.repair import DiffValidationError, IndependentVerifier, RepairGenerator
 from faultline.repo_intel import analyze_repository
@@ -111,6 +112,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="Attempt candidate patch synthesis and independent verification.",
     )
     inv_parser.add_argument(
+        "--no-memory",
+        action="store_true",
+        help="Disable SQLite retrieval and persistence for this investigation.",
+    )
+    inv_parser.add_argument(
+        "--db-path",
+        type=Path,
+        default=None,
+        help="Optional custom SQLite database path for investigation memory.",
+    )
+    inv_parser.add_argument(
         "--allow-host-fallback",
         action="store_true",
         help="Allow untrusted host subprocess execution if Docker is unavailable.",
@@ -133,6 +145,23 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="Path to a Git-compatible unified diff file.",
     )
+
+    history_parser = subparsers.add_parser(
+        "history",
+        help="List or search prior investigations stored in SQLite memory.",
+    )
+    history_parser.add_argument("--limit", type=int, default=20, help="Max results to return.")
+    history_parser.add_argument("--search", type=str, default=None, help="Search similar bugs.")
+    history_parser.add_argument("--db-path", type=Path, default=None, help="SQLite database path.")
+    history_parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON.")
+
+    show_parser = subparsers.add_parser(
+        "show",
+        help="Show a saved investigation state and report by ID.",
+    )
+    show_parser.add_argument("investigation_id", type=str, help="Investigation ID to inspect.")
+    show_parser.add_argument("--db-path", type=Path, default=None, help="SQLite database path.")
+    show_parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON.")
     return parser
 
 
@@ -277,10 +306,16 @@ def _run_investigate(
     try:
         sandbox = select_sandbox(budget)
         llm = create_llm_provider(llm_cfg)
+        store = (
+            None
+            if args.no_memory
+            else SQLiteInvestigationStore(args.db_path or (settings.data_dir / "faultline.db"))
+        )
         engine = InvestigationEngine(
             settings=effective_settings,
             sandbox=sandbox,
             llm=llm,
+            memory=store,
         )
         state, report = engine.investigate(
             args.repo_path,
@@ -366,6 +401,60 @@ def _run_verify_patch(args: argparse.Namespace, settings: FaultlineSettings) -> 
     )
 
 
+def _run_history(args: argparse.Namespace, settings: FaultlineSettings) -> int:
+    """List or search persisted investigations in SQLite."""
+    store = SQLiteInvestigationStore(args.db_path or (settings.data_dir / "faultline.db"))
+    if args.search:
+        reports = store.search_similar(args.search, limit=args.limit)
+        if args.as_json:
+            print(json.dumps([r.model_dump(mode="json") for r in reports], indent=2))
+        else:
+            for r in reports:
+                print(f"{r.investigation_id} [{r.verification_verdict}] {r.bug_summary}")
+        return 0
+
+    rows = store.list_investigations(limit=args.limit)
+    if args.as_json:
+        print(json.dumps([row.model_dump(mode="json") for row in rows], indent=2))
+    elif not rows:
+        print("No investigations recorded yet.")
+    else:
+        for row in rows:
+            print(
+                f"{row.investigation_id} [{row.verification_verdict}] "
+                f"({row.experiments_count} exp) {row.bug_description}"
+            )
+    return 0
+
+
+def _run_show(args: argparse.Namespace, settings: FaultlineSettings) -> int:
+    """Display a persisted investigation state and report."""
+    store = SQLiteInvestigationStore(args.db_path or (settings.data_dir / "faultline.db"))
+    state = store.load_state(args.investigation_id)
+    report = store.load_report(args.investigation_id)
+    if state is None:
+        print(f"Error: Investigation '{args.investigation_id}' not found.", file=sys.stderr)
+        return 2
+    if args.as_json:
+        print(
+            json.dumps(
+                {
+                    "state": state.model_dump(mode="json"),
+                    "report": report.model_dump(mode="json") if report else None,
+                },
+                indent=2,
+            )
+        )
+    else:
+        print(f"Investigation {state.investigation_id} ({state.phase})")
+        print(f"Repo: {state.repository_path}")
+        print(f"Bug: {state.bug_description}")
+        if report is not None:
+            print(f"Root cause: {report.root_cause}")
+            print(f"Verdict: {report.verification_verdict}")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the FAULTLINE CLI."""
     parser = build_parser()
@@ -404,6 +493,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "verify-patch":
         return _run_verify_patch(args, settings)
+
+    if args.command == "history":
+        return _run_history(args, settings)
+
+    if args.command == "show":
+        return _run_show(args, settings)
 
     parser.print_help()
     return 0
