@@ -26,6 +26,7 @@ from faultline.models.repair import RepairVerdict
 from faultline.models.tools import ToolCallRequest
 from faultline.repair import IndependentVerifier, RepairGenerator, register_repair_tools
 from faultline.repo_intel.index import RepositoryIndex, analyze_repository
+from faultline.repo_intel.scanner import is_test_file
 
 _SYSTEM_GUARD = (
     "You are FAULTLINE, an evidence-driven Python debugging engineer. "
@@ -160,10 +161,13 @@ class InvestigationEngine:
                 self._audit(state, "llm_fallback", f"Hypothesis LLM call failed: {exc}")
 
         # Deterministic competing hypotheses grounded in static/runtime signals.
-        top_file = state.relevant_files[0] if state.relevant_files else "target module"
+        top_file = next(
+            (f for f in state.relevant_files if not is_test_file(f)),
+            state.relevant_files[0] if state.relevant_files else "target module",
+        )
         if trace_exceptions:
             h1 = hyp_mgr.add_hypothesis(
-                f"Exception in {top_file} triggers failure: {trace_exceptions[0]}",
+                f"Defect in {top_file} triggered failure: {trace_exceptions[0]}",
                 proposed_experiment=(
                     f"Inspect {top_file} and trace call arguments leading to exception."
                 ),
@@ -316,7 +320,7 @@ class InvestigationEngine:
         """Perform bounded deterministic follow-up inspection without an LLM."""
         state.phase = InvestigationPhase.SELECT_EXPERIMENT
         top_non_test = next(
-            (f for f in state.relevant_files if not f.startswith("tests/")),
+            (f for f in state.relevant_files if not is_test_file(f)),
             state.relevant_files[0] if state.relevant_files else None,
         )
         if top_non_test:
@@ -339,7 +343,7 @@ class InvestigationEngine:
                         evidence_id=ev.evidence_id,
                         evidence_kind=EpistemicKind.OBSERVED_FACT,
                         experiment_result=f"Failing tests: {', '.join(baseline_failed) or 'none'}",
-                        confidence_delta=0.25 if baseline_failed else 0.1,
+                        confidence_delta=0.15 if baseline_failed else 0.05,
                     )
 
         if baseline_exp_id:
@@ -366,7 +370,7 @@ class InvestigationEngine:
                         evidence_id=ev.evidence_id,
                         evidence_kind=EpistemicKind.OBSERVED_FACT,
                         experiment_result=f"Trace exception: {excs[0]}",
-                        confidence_delta=0.25,
+                        confidence_delta=0.1,
                     )
 
         # Weaken competing stale-state hypothesis if no trace/failure linked it yet.
@@ -490,7 +494,21 @@ class InvestigationEngine:
         )
 
         # Bounded iterative investigation loop
-        if self._use_ai_reasoning():
+        ai_active = self._use_ai_reasoning()
+        offline_llm_note: str | None = None
+        if self.llm.provider_name != "deterministic" and not ai_active:
+            offline_llm_note = (
+                f"Requested LLM provider '{self.llm.provider_name}' was unavailable; "
+                "investigation ran using deterministic heuristics only."
+            )
+            hyp_mgr.record_evidence(
+                kind=EpistemicKind.INFERENCE,
+                summary=offline_llm_note,
+                source_ref="llm_fallback",
+            )
+            self._audit(state, "llm_unavailable", offline_llm_note)
+
+        if ai_active:
             last_exp_id = baseline_exp_id
             while (reason := self._budget_exhausted(state, started)) is None:
                 state.iteration += 1
@@ -499,6 +517,7 @@ class InvestigationEngine:
                 )
                 state.experiments = runner.history
                 if should_stop:
+                    state.stopping_reason = StoppingReason.REASONING_CONCLUDED
                     break
             else:
                 state.stopping_reason = reason
@@ -517,6 +536,8 @@ class InvestigationEngine:
         top_hyp = ranked[0] if ranked else None
 
         uncertainty: list[str] = []
+        if offline_llm_note is not None:
+            uncertainty.append(offline_llm_note)
         if not baseline_failed:
             uncertainty.append("No existing test failed during baseline reproduction.")
         if top_hyp is None or top_hyp.status not in {
@@ -591,11 +612,12 @@ class InvestigationEngine:
                     self._audit(state, "verify_patch", "All candidate patches rejected.")
 
         if state.stopping_reason is None:
-            state.stopping_reason = (
-                StoppingReason.INSUFFICIENT_EVIDENCE
-                if not baseline_failed
-                else StoppingReason.MAX_ITERATIONS_REACHED
-            )
+            if not baseline_failed:
+                state.stopping_reason = StoppingReason.INSUFFICIENT_EVIDENCE
+            elif ai_active:
+                state.stopping_reason = StoppingReason.MAX_ITERATIONS_REACHED
+            else:
+                state.stopping_reason = StoppingReason.DETERMINISTIC_COMPLETE
 
         state.phase = InvestigationPhase.REPORT
         report = EngineeringReport(

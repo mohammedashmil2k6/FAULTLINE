@@ -49,10 +49,12 @@ _COMMERCE_FILES: dict[str, str] = {
         "def test_apply_discount() -> None:\n"
         "    assert apply_discount(100.0, 0.2) == 80.0\n\n"
         "def test_apply_discount_bounds() -> None:\n"
+        "    assert apply_discount(50.0, 0.0) == 50.0\n"
         "    with pytest.raises(ValueError):\n"
         "        apply_discount(50.0, -0.1)\n\n"
         "def test_compute_tax_zero_subtotal() -> None:\n"
         "    assert compute_tax(0.0, 0.1) == 0.0\n"
+        "    assert compute_tax(-10.0, 0.1) == 0.0\n"
         "    assert compute_tax(100.0, 0.1) == 10.0\n\n"
         "def test_bulk_tier_boundary() -> None:\n"
         "    assert bulk_tier_discount(10, 10.0) == 90.0\n"
@@ -61,7 +63,7 @@ _COMMERCE_FILES: dict[str, str] = {
         "    assert merge_cart_items({'a': 1}, {'a': 2, 'b': 3}) == {'a': 3, 'b': 3}\n\n"
         "def test_average_order_value_empty() -> None:\n"
         "    assert average_order_value([]) == 0.0\n"
-        "    assert average_order_value([10.0, 20.0]) == 15.0\n\n"
+        "    assert average_order_value([10.0, 15.0]) == 12.5\n\n"
         "def test_promo_tracker_isolation() -> None:\n"
         "    t1 = PromoTracker()\n"
         "    t2 = PromoTracker()\n"
@@ -114,6 +116,7 @@ _AUTH_FILES: dict[str, str] = {
         "def test_session_logout() -> None:\n"
         "    store = SessionStore()\n"
         "    store.login('s1', 'alice')\n"
+        "    assert store.active_user('s1') == 'alice'\n"
         "    store.logout('s1')\n"
         "    assert store.active_user('s1') is None\n"
         "    store.logout('missing')\n"
@@ -365,7 +368,7 @@ def build_benchmark_dataset() -> list[BenchmarkCase]:
             "Guard subtotal <= 0.0.",
             "src/commerce/pricing.py",
             "    if subtotal <= 0.0:",
-            "    if subtotal < 0.0:",
+            "    if subtotal == 0.0:",
         ),
         # 3. TYPE_ERROR (6)
         (

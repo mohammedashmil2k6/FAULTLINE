@@ -122,14 +122,16 @@ def test_deterministic_investigation_and_cli(
     )
 
     assert state.phase == InvestigationPhase.REPORT
+    assert state.stopping_reason == StoppingReason.DETERMINISTIC_COMPLETE
     assert len(state.hypotheses) == 2
+    assert "src/cart.py" in state.hypotheses[0].description
     assert len(state.experiments) == 1
     assert state.model_calls_used == 0
     assert report.experiments_run == 1
-    assert report.confidence >= 0.6
+    assert 0.6 <= report.confidence <= 0.75
     assert any("observed_fact" in item for item in report.evidence_summary)
 
-    # Verify CLI `faultline investigate --json`.
+    # Verify CLI `faultline investigate --json` (isolated DB so real .faultline.db stays clean).
     monkeypatch.setattr(DockerExecutionSandbox, "is_available", lambda self: False)
     exit_code = main(
         [
@@ -137,6 +139,8 @@ def test_deterministic_investigation_and_cli(
             str(repo),
             "--bug",
             "apply_discount gives wrong total",
+            "--db-path",
+            str(tmp_path / "cli_test.db"),
             "--allow-host-fallback",
             "--json",
         ]
@@ -185,3 +189,30 @@ def test_insufficient_evidence_reported_when_bug_not_reproduced(tmp_path: Path) 
     state, report = engine.investigate(repo, "Intermittent discount mismatch")
     assert state.stopping_reason == StoppingReason.INSUFFICIENT_EVIDENCE
     assert any("No existing test failed" in item for item in report.remaining_uncertainty)
+
+
+def test_offline_llm_provider_explicitly_reports_deterministic_fallback(tmp_path: Path) -> None:
+    class _OfflineLLM:
+        provider_name = "ollama:offline-test"
+
+        def is_available(self) -> bool:
+            return False
+
+        def generate_structured(self, *args: object, **kwargs: object) -> object:
+            raise AssertionError("Should not call unavailable provider")
+
+    repo = _create_buggy_cart_repo(tmp_path)
+    settings = FaultlineSettings(
+        budget=ExecutionBudgetConfig(allow_untrusted_host_fallback=True)
+    )
+    engine = InvestigationEngine(
+        settings=settings,
+        sandbox=UntrustedHostFallbackSandbox(allow_fallback=True),
+        llm=_OfflineLLM(),  # type: ignore[arg-type]
+    )
+    state, report = engine.investigate(repo, "Discount applied twice")
+    assert state.model_calls_used == 0
+    assert any(
+        "ollama:offline-test" in u and "unavailable" in u
+        for u in report.remaining_uncertainty
+    )

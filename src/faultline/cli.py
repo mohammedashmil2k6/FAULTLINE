@@ -23,7 +23,7 @@ from faultline.execution import (
     select_sandbox,
 )
 from faultline.logging import configure_logging
-from faultline.memory import SQLiteInvestigationStore
+from faultline.memory import CorruptedMemoryStoreError, SQLiteInvestigationStore
 from faultline.models import RepairVerdict
 from faultline.repair import DiffValidationError, IndependentVerifier, RepairGenerator
 from faultline.repo_intel import analyze_repository
@@ -267,7 +267,12 @@ def _run_test(
             if targets
             else runner.run_baseline(repo_path)
         )
-    except (FileNotFoundError, InvalidTargetError, SandboxUnavailableError) as exc:
+    except (
+        FileNotFoundError,
+        InvalidTargetError,
+        SandboxUnavailableError,
+        CorruptedMemoryStoreError,
+    ) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
 
@@ -296,7 +301,12 @@ def _run_trace(
             targets=targets,
             policy=policy,
         )
-    except (FileNotFoundError, InvalidTargetError, SandboxUnavailableError) as exc:
+    except (
+        FileNotFoundError,
+        InvalidTargetError,
+        SandboxUnavailableError,
+        CorruptedMemoryStoreError,
+    ) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
 
@@ -366,7 +376,12 @@ def _run_investigate(
             initial_error=args.error,
             attempt_repair=args.repair,
         )
-    except (FileNotFoundError, InvalidTargetError, SandboxUnavailableError) as exc:
+    except (
+        FileNotFoundError,
+        InvalidTargetError,
+        SandboxUnavailableError,
+        CorruptedMemoryStoreError,
+    ) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
 
@@ -446,17 +461,21 @@ def _run_verify_patch(args: argparse.Namespace, settings: FaultlineSettings) -> 
 
 def _run_history(args: argparse.Namespace, settings: FaultlineSettings) -> int:
     """List or search persisted investigations in SQLite."""
-    store = SQLiteInvestigationStore(args.db_path or (settings.data_dir / "faultline.db"))
-    if args.search:
-        reports = store.search_similar(args.search, limit=args.limit)
-        if args.as_json:
-            print(json.dumps([r.model_dump(mode="json") for r in reports], indent=2))
-        else:
-            for r in reports:
-                print(f"{r.investigation_id} [{r.verification_verdict}] {r.bug_summary}")
-        return 0
+    try:
+        store = SQLiteInvestigationStore(args.db_path or (settings.data_dir / "faultline.db"))
+        if args.search:
+            reports = store.search_similar(args.search, limit=args.limit)
+            if args.as_json:
+                print(json.dumps([r.model_dump(mode="json") for r in reports], indent=2))
+            else:
+                for r in reports:
+                    print(f"{r.investigation_id} [{r.verification_verdict}] {r.bug_summary}")
+            return 0
 
-    rows = store.list_investigations(limit=args.limit)
+        rows = store.list_investigations(limit=args.limit)
+    except CorruptedMemoryStoreError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
     if args.as_json:
         print(json.dumps([row.model_dump(mode="json") for row in rows], indent=2))
     elif not rows:
@@ -472,9 +491,13 @@ def _run_history(args: argparse.Namespace, settings: FaultlineSettings) -> int:
 
 def _run_show(args: argparse.Namespace, settings: FaultlineSettings) -> int:
     """Display a persisted investigation state and report."""
-    store = SQLiteInvestigationStore(args.db_path or (settings.data_dir / "faultline.db"))
-    state = store.load_state(args.investigation_id)
-    report = store.load_report(args.investigation_id)
+    try:
+        store = SQLiteInvestigationStore(args.db_path or (settings.data_dir / "faultline.db"))
+        state = store.load_state(args.investigation_id)
+        report = store.load_report(args.investigation_id)
+    except CorruptedMemoryStoreError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
     if state is None:
         print(f"Error: Investigation '{args.investigation_id}' not found.", file=sys.stderr)
         return 2

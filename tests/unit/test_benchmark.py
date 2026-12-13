@@ -43,11 +43,12 @@ def test_benchmark_dataset_covers_54_cases_and_all_9_categories(tmp_path: Path) 
 
 def test_representative_oracles_pass_clean_and_fail_defective(tmp_path: Path) -> None:
     dataset = build_benchmark_dataset()
-    # Pick 1 case from each of the 9 categories and verify oracle behavior via real pytest.
+    # Pick 1 case from each of the 9 categories plus previously weak-oracle cases.
     seen_cats: set[DefectCategory] = set()
     samples = []
+    extra_ids = {"bench-009", "bench-012", "bench-017", "bench-034"}
     for case in dataset:
-        if case.category not in seen_cats:
+        if case.category not in seen_cats or case.case_id in extra_ids:
             seen_cats.add(case.category)
             samples.append(case)
 

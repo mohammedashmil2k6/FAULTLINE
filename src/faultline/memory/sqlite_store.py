@@ -1,7 +1,10 @@
 """SQLite-backed persistent investigation memory and similarity retrieval."""
 
+import contextlib
 import json
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -44,6 +47,10 @@ def _redact_json_value(value: Any) -> Any:
     return value
 
 
+class CorruptedMemoryStoreError(RuntimeError):
+    """Raised when the SQLite investigation database cannot be opened or parsed."""
+
+
 class SQLiteInvestigationStore:
     """Persistent SQLite storage for investigation states, reports, and case retrieval."""
 
@@ -52,10 +59,17 @@ class SQLiteInvestigationStore:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
-        conn.row_factory = sqlite3.Row
-        return conn
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        try:
+            with contextlib.closing(sqlite3.connect(str(self.db_path), timeout=10.0)) as conn:
+                conn.row_factory = sqlite3.Row
+                with conn:
+                    yield conn
+        except sqlite3.DatabaseError as exc:
+            raise CorruptedMemoryStoreError(
+                f"SQLite memory store '{self.db_path}' is corrupted or unreadable: {exc}"
+            ) from exc
 
     def _init_schema(self) -> None:
         with self._connect() as conn:

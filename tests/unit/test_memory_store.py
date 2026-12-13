@@ -10,7 +10,7 @@ from faultline.cli import main
 from faultline.config import ExecutionBudgetConfig, FaultlineSettings
 from faultline.execution import DockerExecutionSandbox, UntrustedHostFallbackSandbox
 from faultline.interfaces import DeterministicFallbackProvider
-from faultline.memory import SQLiteInvestigationStore
+from faultline.memory import CorruptedMemoryStoreError, SQLiteInvestigationStore
 from faultline.models import (
     EngineeringReport,
     InvestigationPhase,
@@ -134,3 +134,13 @@ def test_investigation_retrieves_prior_case_and_persists_via_cli(
     assert main(["show", state.investigation_id, "--db-path", str(db_path), "--json"]) == 0
     show_out = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
     assert show_out["report"]["investigation_id"] == state.investigation_id
+
+
+def test_corrupted_sqlite_db_raises_clean_error_and_releases_handle(tmp_path: Path) -> None:
+    corrupt_db = tmp_path / "corrupt.db"
+    corrupt_db.write_bytes(b"NOT A VALID SQLITE FILE")
+    with pytest.raises(CorruptedMemoryStoreError):
+        SQLiteInvestigationStore(corrupt_db)
+    # On Windows, unlinking immediately verifies the SQLite file handle was closed.
+    corrupt_db.unlink()
+    assert not corrupt_db.exists()

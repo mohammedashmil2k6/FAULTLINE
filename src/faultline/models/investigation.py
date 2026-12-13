@@ -30,6 +30,8 @@ class StoppingReason(StrEnum):
     """Explicit reason an investigation terminated."""
 
     VERIFIED_REPAIR_FOUND = "verified_repair_found"
+    REASONING_CONCLUDED = "reasoning_concluded"
+    DETERMINISTIC_COMPLETE = "deterministic_complete"
     MAX_ITERATIONS_REACHED = "max_iterations_reached"
     MAX_DURATION_REACHED = "max_duration_reached"
     MAX_MODEL_CALLS_REACHED = "max_model_calls_reached"
