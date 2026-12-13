@@ -162,6 +162,14 @@ def build_parser() -> argparse.ArgumentParser:
     show_parser.add_argument("investigation_id", type=str, help="Investigation ID to inspect.")
     show_parser.add_argument("--db-path", type=Path, default=None, help="SQLite database path.")
     show_parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON.")
+
+    serve_parser = subparsers.add_parser(
+        "serve",
+        help="Start the local FAULTLINE FastAPI backend and web UI server.",
+    )
+    serve_parser.add_argument("--host", type=str, default="127.0.0.1", help="Bind host.")
+    serve_parser.add_argument("--port", type=int, default=8000, help="Bind port.")
+    serve_parser.add_argument("--db-path", type=Path, default=None, help="SQLite database path.")
     return parser
 
 
@@ -455,6 +463,29 @@ def _run_show(args: argparse.Namespace, settings: FaultlineSettings) -> int:
     return 0
 
 
+def _run_serve(args: argparse.Namespace, settings: FaultlineSettings) -> int:
+    """Start the FastAPI web server (and built frontend bundle if present)."""
+    try:
+        import uvicorn
+
+        from faultline.api import create_app
+    except ImportError as exc:
+        print(
+            f"Error: FastAPI/uvicorn dependencies missing ({exc}). Run: pip install -e '.[api]'",
+            file=sys.stderr,
+        )
+        return 2
+
+    frontend_dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+    app = create_app(
+        settings=settings,
+        db_path=args.db_path or (settings.data_dir / "faultline.db"),
+        frontend_dist_dir=frontend_dist if frontend_dist.is_dir() else None,
+    )
+    uvicorn.run(app, host=args.host, port=args.port, log_level=settings.log_level.lower())
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the FAULTLINE CLI."""
     parser = build_parser()
@@ -499,6 +530,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "show":
         return _run_show(args, settings)
+
+    if args.command == "serve":
+        return _run_serve(args, settings)
 
     parser.print_help()
     return 0

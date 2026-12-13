@@ -25,3 +25,5 @@ logs/
 .vscode/
 .idea/
 MASTER_PROMPT.md
+frontend/node_modules/
+frontend/dist/

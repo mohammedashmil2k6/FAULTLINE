@@ -385,11 +385,12 @@ class InvestigationEngine:
         *,
         initial_error: str | None = None,
         attempt_repair: bool = False,
+        investigation_id: str | None = None,
     ) -> tuple[InvestigationState, EngineeringReport]:
         """Run a complete bounded investigation and produce an EngineeringReport."""
         started = time.perf_counter()
         state = InvestigationState(
-            investigation_id=f"inv-{uuid.uuid4().hex[:8]}",
+            investigation_id=investigation_id or f"inv-{uuid.uuid4().hex[:8]}",
             repository_path=str(repo_path.resolve()),
             bug_description=bug_description,
             initial_error=initial_error,
@@ -611,4 +612,10 @@ class InvestigationEngine:
         if self.memory is not None:
             self.memory.save_state(state)
             self.memory.save_report(report)
+            save_trace_fn = getattr(self.memory, "save_trace", None)
+            if callable(save_trace_fn):
+                for exp in state.experiments:
+                    trace_obj = runner.get_trace(exp.experiment_id)
+                    if trace_obj is not None:
+                        save_trace_fn(state.investigation_id, exp.experiment_id, trace_obj)
         return state, report

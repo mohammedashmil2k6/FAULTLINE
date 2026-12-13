@@ -17,6 +17,7 @@ from faultline.models.investigation import (
 )
 from faultline.models.repair import RepairVerdict
 from faultline.repo_intel.index import tokenize_query
+from faultline.tracing.models import ExecutionTrace
 
 
 class InvestigationSummary(BaseModel):
@@ -82,6 +83,12 @@ class SQLiteInvestigationStore:
                     search_tokens TEXT NOT NULL DEFAULT '',
                     report_json TEXT NOT NULL,
                     created_at TEXT NOT NULL DEFAULT (datetime('now'))
+                );
+
+                CREATE TABLE IF NOT EXISTS experiment_traces (
+                    experiment_id TEXT PRIMARY KEY,
+                    investigation_id TEXT NOT NULL,
+                    trace_json TEXT NOT NULL
                 );
                 """
             )
@@ -253,9 +260,43 @@ class SQLiteInvestigationStore:
         scored.sort(key=lambda item: item[0], reverse=True)
         return [report for _, report in scored[:limit]]
 
+    def save_trace(self, investigation_id: str, experiment_id: str, trace: ExecutionTrace) -> None:
+        """Persist a redacted ExecutionTrace linked to an experiment and investigation."""
+        sanitized_json = json.dumps(_redact_json_value(trace.model_dump(mode="json")))
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO experiment_traces (experiment_id, investigation_id, trace_json)
+                VALUES (?, ?, ?)
+                ON CONFLICT(experiment_id) DO UPDATE SET
+                    investigation_id = excluded.investigation_id,
+                    trace_json = excluded.trace_json
+                """,
+                (experiment_id, investigation_id, sanitized_json),
+            )
+
+    def load_traces(self, investigation_id: str) -> dict[str, ExecutionTrace]:
+        """Load all persisted ExecutionTrace records for an investigation keyed by experiment_id."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                (
+                    "SELECT experiment_id, trace_json FROM experiment_traces "
+                    "WHERE investigation_id = ?"
+                ),
+                (investigation_id,),
+            ).fetchall()
+        return {
+            str(row["experiment_id"]): ExecutionTrace.model_validate_json(str(row["trace_json"]))
+            for row in rows
+        }
+
     def delete_investigation(self, investigation_id: str) -> bool:
         """Delete an investigation and its report. Return True if a row was removed."""
         with self._connect() as conn:
+            conn.execute(
+                "DELETE FROM experiment_traces WHERE investigation_id = ?",
+                (investigation_id,),
+            )
             conn.execute(
                 "DELETE FROM engineering_reports WHERE investigation_id = ?",
                 (investigation_id,),
