@@ -32,6 +32,7 @@ class ExecutionBudgetConfig(BaseSettings):
     command_timeout_seconds: int = Field(default=60, ge=5, le=600)
     sandbox_memory_mb: int = Field(default=1024, ge=128, le=8192)
     sandbox_cpus: float = Field(default=1.0, ge=0.25, le=4.0)
+    docker_image: str = "faultline-sandbox:py312"
     allow_untrusted_host_fallback: bool = False
 
 

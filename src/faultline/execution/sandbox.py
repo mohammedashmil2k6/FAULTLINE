@@ -115,7 +115,7 @@ class DockerExecutionSandbox:
     def __init__(
         self,
         *,
-        image: str = "python:3.12-slim",
+        image: str = "faultline-sandbox:py312",
         memory_mb: int = 1024,
         cpus: float = 1.0,
         pids_limit: int = 128,
@@ -162,9 +162,13 @@ class DockerExecutionSandbox:
             "docker",
             "run",
             "--rm",
+            "--pull=never",
             "--name",
             container_name,
             "--network=none",
+            "--read-only",
+            "--tmpfs",
+            "/tmp:rw,noexec,nosuid,size=64m",
             "--cap-drop=ALL",
             "--security-opt=no-new-privileges:true",
             f"--memory={self.memory_mb}m",
@@ -174,6 +178,8 @@ class DockerExecutionSandbox:
             "/workspace",
             "-v",
             mount_spec,
+            "-e",
+            "HOME=/tmp",
             "-e",
             "PYTHONDONTWRITEBYTECODE=1",
             "-e",
@@ -318,11 +324,11 @@ class UntrustedHostFallbackSandbox:
 def select_sandbox(
     budget: ExecutionBudgetConfig,
     *,
-    docker_image: str = "python:3.12-slim",
+    docker_image: str | None = None,
 ) -> ExecutionSandbox:
     """Select Docker isolation when available, or fall back only if explicitly opted in."""
     docker_sb = DockerExecutionSandbox(
-        image=docker_image,
+        image=docker_image or budget.docker_image,
         memory_mb=budget.sandbox_memory_mb,
         cpus=budget.sandbox_cpus,
     )

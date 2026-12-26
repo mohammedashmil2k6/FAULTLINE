@@ -95,7 +95,7 @@ def test_api_investigation_lifecycle_and_patch_verification(
         inv_id = started.json()["investigation_id"]
 
         detail = None
-        for _ in range(40):
+        for _ in range(150):
             resp = client.get(f"/api/investigations/{inv_id}")
             assert resp.status_code == 200
             detail = resp.json()

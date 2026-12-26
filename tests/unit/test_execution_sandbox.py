@@ -42,12 +42,24 @@ def test_docker_sandbox_builds_hardened_command(tmp_path: Path) -> None:
     sb = DockerExecutionSandbox(image="python:3.12-slim", memory_mb=512, cpus=0.5, pids_limit=64)
     cmd = sb.build_docker_command("faultline-test", tmp_path, ["tests/test_calc.py"])
     assert "--network=none" in cmd
+    assert "--read-only" in cmd
+    assert "/tmp:rw,noexec,nosuid,size=64m" in cmd
+    assert "--pull=never" in cmd
     assert "--cap-drop=ALL" in cmd
     assert "--security-opt=no-new-privileges:true" in cmd
     assert "--memory=512m" in cmd
     assert "--cpus=0.5" in cmd
     assert "--pids-limit=64" in cmd
+    assert "HOME=/tmp" in cmd
     assert cmd[-3:] == ["-p", "no:cacheprovider", "tests/test_calc.py"]
+
+
+def test_select_sandbox_uses_budget_docker_image(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(DockerExecutionSandbox, "is_available", lambda self: True)
+    budget = ExecutionBudgetConfig(docker_image="custom-sandbox:py312")
+    sb = select_sandbox(budget)
+    assert isinstance(sb, DockerExecutionSandbox)
+    assert sb.image == "custom-sandbox:py312"
 
 
 def test_docker_sandbox_timeout_forces_container_removal(
